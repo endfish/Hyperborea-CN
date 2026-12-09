@@ -1,5 +1,6 @@
 using Dalamud.Plugin.Ipc.Exceptions;
 using ECommons.Configuration;
+using Hyperborea.Data;
 using System.Globalization;
 using System.IO;
 using System.Net.Http;
@@ -13,7 +14,7 @@ public unsafe class OpcodeUpdater : IDisposable
 
     private OpcodeUpdater()
     {
-        if (CurrentVersion == C.GameVersion && C.OpcodesZoneDown.Any())
+        if (CurrentVersion == C.GameVersion && PacketOpcodePolicy.IsValidList(C.OpcodesZoneDown))
         {
             PluginLog.Information("No opcode update required");
             P.AllowedOperation = true;
@@ -27,6 +28,7 @@ public unsafe class OpcodeUpdater : IDisposable
 
     public void RunForCurrentVersion()
     {
+        if (P.Enabled) return;
         var v = CSFramework.Instance()->GameVersionString;
         if (!C.ManualOpcodeManagement)
         {
@@ -42,23 +44,17 @@ public unsafe class OpcodeUpdater : IDisposable
 
             if (TryLoadRemoteOpcodes(gameVersion, out var remoteOpcodes))
             {
-                ApplyOpcodes(remoteOpcodes, true, $"downloaded opcode file for {gameVersion}");
+                ApplyOpcodes(remoteOpcodes, gameVersion, $"downloaded opcode file for {gameVersion}");
                 return;
             }
 
             if (TryLoadBundledOpcodes(gameVersion, out var bundledOpcodes))
             {
-                ApplyOpcodes(bundledOpcodes, true, $"bundled opcode file for {gameVersion}");
+                ApplyOpcodes(bundledOpcodes, gameVersion, $"bundled opcode file for {gameVersion}");
                 return;
             }
 
-            if (TryLoadLatestBundledOpcodes(out var latestBundledOpcodes, out var latestVersion))
-            {
-                ApplyOpcodes(latestBundledOpcodes, false, $"latest bundled opcode file ({latestVersion})");
-                return;
-            }
-
-            ApplyOpcodes(new OpcodeData { ZoneDown = [.. KnownCnZoneDownFallback] }, false, "built-in CN fallback");
+            PluginLog.Warning($"No exact opcode match for {gameVersion}. Exploration remains disabled; other versions and historical CN values will not be applied automatically.");
         }
         catch (Exception ex)
         {
@@ -69,6 +65,18 @@ public unsafe class OpcodeUpdater : IDisposable
 
     public static void Save(bool markCurrentVersion = true)
     {
+        if (P.Enabled)
+        {
+            Notify.Error("请先停用探索会话，再修改 opcode。");
+            return;
+        }
+        if (!PacketOpcodePolicy.IsValidList(C.OpcodesZoneDown)
+            || (C.DisableZoneUpAutoDetect && !PacketOpcodePolicy.TrySelectHeartbeat(true, C.OpcodesZoneUp, 0, out _)))
+        {
+            P.AllowedOperation = false;
+            Notify.Error("Opcode 无效：ZoneDown 必须在有效范围内；手动 ZoneUp 只能设置一个已核实的保活 opcode。");
+            return;
+        }
         C.GameVersion = markCurrentVersion ? CurrentVersion : "";
         P.AllowedOperation = true;
         EzConfig.Save();
@@ -77,21 +85,12 @@ public unsafe class OpcodeUpdater : IDisposable
 
     public static bool TryParseOpcodeInput(string input, out uint opcode)
     {
-        input = input.Trim();
-        if (input.StartsWith("0x", StringComparison.OrdinalIgnoreCase))
-        {
-            return uint.TryParse(input[2..], NumberStyles.HexNumber, CultureInfo.InvariantCulture, out opcode);
-        }
-        if (uint.TryParse(input, NumberStyles.Integer, CultureInfo.InvariantCulture, out opcode))
-        {
-            return true;
-        }
-        return uint.TryParse(input, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out opcode);
+        return OpcodeFile.TryParseValue(input, out opcode);
     }
 
-    void ApplyOpcodes(OpcodeData data, bool markCurrentVersion, string source)
+    void ApplyOpcodes(OpcodeData data, string gameVersion, string source)
     {
-        if (!data.ZoneDown.Any(x => x != 0))
+        if (!PacketOpcodePolicy.IsValidList(data.ZoneDown))
         {
             throw new Exception("No ZoneDown opcodes were parsed");
         }
@@ -99,22 +98,24 @@ public unsafe class OpcodeUpdater : IDisposable
         PluginLog.Information($"Using {source}. ZoneDown: {Strings.OpcodeValues(data.ZoneDown)}");
         Svc.Framework.RunOnFrameworkThread(() =>
         {
+            if (Disposed || P.Enabled || CSFramework.Instance()->GameVersionString != gameVersion)
+                return;
             C.OpcodesZoneDown = data.ZoneDown;
             if (data.ZoneUp.Length > 0)
             {
                 C.OpcodesZoneUp = data.ZoneUp;
             }
-            Save(markCurrentVersion);
+            Save();
         });
     }
 
     static bool TryLoadRemoteOpcodes(string gameVersion, out OpcodeData data)
     {
-        using var client = new HttpClient();
+        using var client = new HttpClient { Timeout = TimeSpan.FromSeconds(10) };
         try
         {
             var result = client.GetStringAsync($"https://github.com/kawaii/Hyperborea/raw/main/opcodes/{gameVersion}.txt").Result;
-            return TryParseOpcodeData(result, out data);
+            return OpcodeFile.TryParse(result, out data);
         }
         catch (Exception ex)
         {
@@ -127,77 +128,8 @@ public unsafe class OpcodeUpdater : IDisposable
 
     static bool TryLoadBundledOpcodes(string gameVersion, out OpcodeData data)
     {
-        var path = Path.Combine(Svc.PluginInterface.AssemblyLocation.DirectoryName!, "opcodes", $"{gameVersion}.txt");
-        if (File.Exists(path) && TryParseOpcodeData(File.ReadAllText(path), out data))
-        {
-            return true;
-        }
-        data = default;
-        return false;
-    }
-
-    static bool TryLoadLatestBundledOpcodes(out OpcodeData data, out string version)
-    {
         var dir = Path.Combine(Svc.PluginInterface.AssemblyLocation.DirectoryName!, "opcodes");
-        if (Directory.Exists(dir))
-        {
-            foreach (var path in Directory.EnumerateFiles(dir, "*.txt").OrderByDescending(Path.GetFileNameWithoutExtension, StringComparer.Ordinal))
-            {
-                if (TryParseOpcodeData(File.ReadAllText(path), out data))
-                {
-                    version = Path.GetFileNameWithoutExtension(path);
-                    return true;
-                }
-            }
-        }
-
-        data = default;
-        version = "";
-        return false;
-    }
-
-    static bool TryParseOpcodeData(string content, out OpcodeData data)
-    {
-        uint[] zoneDown = [];
-        uint[] zoneUp = [];
-
-        foreach (var line in content.ReplaceLineEndings().Split(Environment.NewLine, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
-        {
-            if (line.StartsWith("ZoneUp=", StringComparison.OrdinalIgnoreCase))
-            {
-                zoneUp = ParseOpcodeList(line["ZoneUp=".Length..]);
-            }
-            else if (line.StartsWith("ZoneDown=", StringComparison.OrdinalIgnoreCase))
-            {
-                zoneDown = ParseOpcodeList(line["ZoneDown=".Length..]);
-            }
-        }
-
-        data = new OpcodeData
-        {
-            ZoneDown = zoneDown,
-            ZoneUp = zoneUp,
-        };
-        return zoneDown.Any(x => x != 0);
-    }
-
-    static uint[] ParseOpcodeList(string value)
-    {
-        List<uint> opcodes = [];
-        foreach (var s in value.Split(",", StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
-        {
-            if (TryParseOpcodeInput(s, out var opcode))
-            {
-                opcodes.Add(opcode);
-            }
-        }
-        return [.. opcodes];
-    }
-
-    readonly struct OpcodeData
-    {
-        public uint[] ZoneDown { get; init; }
-        public uint[] ZoneUp { get; init; }
+        return OpcodeFile.TryLoadExact(dir, gameVersion, out data);
     }
 
     public void Dispose()

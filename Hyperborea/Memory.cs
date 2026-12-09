@@ -2,17 +2,21 @@
 using Dalamud.Memory;
 using ECommons.ExcelServices;
 using ECommons.EzHookManager;
+using ECommons.GameHelpers;
 using FFXIVClientStructs.FFXIV.Application.Network;
 using FFXIVClientStructs.FFXIV.Client.Game.InstanceContent;
 using FFXIVClientStructs.FFXIV.Client.Graphics.Environment;
 using FFXIVClientStructs.FFXIV.Client.LayoutEngine;
 using FFXIVClientStructs.FFXIV.Client.Network;
+using Hyperborea.Data;
+using Hyperborea.Gui;
 using Lumina.Excel.Sheets;
 using System.CodeDom;
 using System.Net.NetworkInformation;
 using System.Threading;
 using TerraFX.Interop.Windows;
 using static FFXIVClientStructs.FFXIV.Client.Network.PacketDispatcher.Delegates;
+using UI = Hyperborea.Gui.UI;
 
 namespace Hyperborea;
 public unsafe class Memory
@@ -55,6 +59,35 @@ public unsafe class Memory
 
     private static ushort HeartbeatOpcode;
     private long lastAllowedZoneUpAt;
+    private HeartbeatPacketGuard heartbeatGuard;
+    private int heartbeatFailureReported;
+
+    public bool IsHeartbeatReady => Volatile.Read(ref heartbeatGuard)?.IsReady == true;
+    public string HeartbeatValidationError => Volatile.Read(ref heartbeatGuard)?.FailureReason ?? "";
+
+    public void BeginHeartbeatValidation(PositionAndRotation baseline, bool previouslyValidated = false)
+    {
+        if (!HeartbeatPacketGuard.IsValidBaseline(baseline))
+            throw new InvalidOperationException("原始坐标或朝向无效。");
+        if (!PacketOpcodePolicy.TrySelectHeartbeat(C.DisableZoneUpAutoDetect, C.OpcodesZoneUp, HeartbeatOpcode, out var opcode))
+            throw new InvalidOperationException("保活 opcode 无效；手动模式只能指定一个已核实的 ZoneUp opcode。");
+        Interlocked.Exchange(ref heartbeatFailureReported, 0);
+        Volatile.Write(ref heartbeatGuard, new(opcode, baseline, !previouslyValidated));
+    }
+
+    public void ClearHeartbeatValidation() => Volatile.Write(ref heartbeatGuard, null);
+
+    private bool TryRewriteHeartbeatPacket(nint address, HeartbeatPacketGuard guard)
+    {
+        // Read only the sender's fixed header before trusting any payload offsets.
+        var size = (ulong)Marshal.ReadInt64(address, HeartbeatPacketGuard.SizeOffset);
+        var accepted = size == HeartbeatPacketGuard.PacketSize
+            ? guard.TryRewrite(new Span<byte>((void*)address, HeartbeatPacketGuard.PacketSize))
+            : guard.Reject($"保活包长度为 {size}，与支持的布局不一致。");
+        if (!accepted && Interlocked.Exchange(ref heartbeatFailureReported, 1) == 0)
+            PluginLog.Warning($"[HyperSafety] {guard.FailureReason}");
+        return accepted;
+    }
 
     internal delegate byte IsAllowedToReceiveDirectMessages(nint a1, int checkType, byte a3, byte a4);
     [EzHook("48 89 5C 24 ?? 57 48 83 EC 20 48 63 FA 41 0F B6 D8", false)]
@@ -205,6 +238,7 @@ public unsafe class Memory
         PacketDispatcher_OnSendPacketHook.Pause();
         TargetSystem_InteractWithObjectHook.Pause();
         LoadZoneHook.Pause();
+        ClearHeartbeatValidation();
         IsFlightProhibitedHook?.Pause();
     }
 
@@ -222,23 +256,15 @@ public unsafe class Memory
 
     public bool IsPacketConfigurationSane(out string reason)
     {
-        if (C.OpcodesZoneDown.Length == 0 || C.OpcodesZoneDown.Any(x => x == 0 || x > ushort.MaxValue))
+        if (!PacketOpcodePolicy.IsValidList(C.OpcodesZoneDown))
         {
             reason = "ZoneDown opcode 未设置或超出有效范围。";
             return false;
         }
 
-        if (C.DisableZoneUpAutoDetect)
+        if (!PacketOpcodePolicy.TrySelectHeartbeat(C.DisableZoneUpAutoDetect, C.OpcodesZoneUp, HeartbeatOpcode, out _))
         {
-            if (C.OpcodesZoneUp.Length == 0 || C.OpcodesZoneUp.Any(x => x == 0 || x > ushort.MaxValue))
-            {
-                reason = "已禁用 ZoneUp 自动检测，但手动 ZoneUp opcode 未设置或无效。";
-                return false;
-            }
-        }
-        else if (HeartbeatOpcode == 0 || HeartbeatOpcode == ushort.MaxValue)
-        {
-            reason = "自动检测到的心跳 opcode 无效。";
+            reason = "保活 opcode 无效；手动模式只能设置一个已核实的 ZoneUp opcode。";
             return false;
         }
 
@@ -260,18 +286,11 @@ public unsafe class Memory
         {
             var opcode = *(ushort*)a2;
 
-            if(C.DisableZoneUpAutoDetect && C.OpcodesZoneUp.Contains((uint)opcode))
+            var guard = Volatile.Read(ref heartbeatGuard);
+            if (guard != null && opcode == guard.Opcode)
             {
-                if (!TryConsumeHeartbeatCadence(opcode))
-                    return DefaultReturnValue;
-                PluginLog.Verbose($"[HyperFirewall] (manual management) Passing outgoing packet with opcode {opcode} through.");
-                return PacketDispatcher_OnSendPacketHook.Original(a1, a2, a3, a4);
-            }
-            else if (!C.DisableZoneUpAutoDetect && opcode == HeartbeatOpcode)
-            {
-                if (!TryConsumeHeartbeatCadence(opcode))
-                    return DefaultReturnValue;
-                PluginLog.Verbose($"[HyperFirewall] Passing outgoing packet with opcode {opcode} through.");
+                if (!TryConsumeHeartbeatCadence(opcode)) return DefaultReturnValue;
+                if (!TryRewriteHeartbeatPacket(a2, guard)) return DefaultReturnValue;
                 return PacketDispatcher_OnSendPacketHook.Original(a1, a2, a3, a4);
             }
             else
@@ -283,6 +302,7 @@ public unsafe class Memory
         {
             PluginLog.Error($"[HyperFirewall] Exception caught while processing opcode: {e.Message}");
             e.Log();
+            Volatile.Read(ref heartbeatGuard)?.Reject("保活包处理异常，已停止探索放行。");
             return DefaultReturnValue;
         }
 

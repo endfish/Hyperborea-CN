@@ -1,6 +1,5 @@
 <Project>
-  <!-- ECommons sheet types use Lumina's ExcelPage. New client structs also
-       expose that name; keep the pinned submodule intact and disambiguate it. -->
+  <!-- Both Lumina and newer client structs expose ExcelPage. -->
   <ItemGroup Condition="'$(MSBuildProjectName)' == 'ECommons'">
     <Using Include="Lumina.Excel.ExcelPage" Alias="ExcelPage" />
   </ItemGroup>

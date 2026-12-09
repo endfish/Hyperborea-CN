@@ -34,6 +34,11 @@ public unsafe class DebugWindow: Window
 
     void DrawOpcodes()
     {
+        if (P.Enabled)
+        {
+            ImGuiEx.TextWrapped(EColor.YellowBright, "探索会话运行期间不能修改 opcode。请先安全停用。");
+            return;
+        }
         ImGui.Checkbox("禁用 opcode 自动更新", ref C.ManualOpcodeManagement);
         ImGuiEx.HelpMarker($"启用后，{Strings.PluginName} 将不再尝试自动更新 opcode，之后每次游戏更新都需要你手动修改。仅临时编辑一次 opcode 时，不需要勾选这个选项。");
         ImGuiEx.TextWrapped($"当前 ZoneDown：{(C.OpcodesZoneDown.Length > 0 ? Strings.OpcodeValues(C.OpcodesZoneDown) : "未设置")}");
@@ -44,11 +49,11 @@ public unsafe class DebugWindow: Window
                 支持十进制和十六进制，像 0x3C9,0x2D8 这样直接粘贴即可。
                 """);
         EditOpcodes("##zoneDown", ref C.OpcodesZoneDown);
-        if (ImGui.Button("套用已知国服 ZoneDown"))
+        if (ImGuiEx.Button("套用国服历史参考值（未验证）", ImGuiEx.Ctrl))
         {
             C.OpcodesZoneDown = [.. OpcodeUpdater.KnownCnZoneDownFallback];
         }
-        ImGuiEx.Tooltip($"当前内置值：{Strings.OpcodeValues(OpcodeUpdater.KnownCnZoneDownFallback)}");
+        ImGuiEx.Tooltip($"按住 CTRL 应用。历史参考值：{Strings.OpcodeValues(OpcodeUpdater.KnownCnZoneDownFallback)}；必须先核实当前国服版本，不能视作已验证配置。");
         ImGui.Separator();
         ImGui.Checkbox("禁用 ZoneUp 自动检测", ref C.DisableZoneUpAutoDetect);
         if(C.DisableZoneUpAutoDetect)

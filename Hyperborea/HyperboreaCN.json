@@ -7,7 +7,7 @@
     "RepoUrl": "https://github.com/endfish/Hyperborea-CN",
     "IconUrl": "https://raw.githubusercontent.com/endfish/Hyperborea-CN/main/icon.png",
     "AcceptsFeedback": false,
-    "Changelog": "同步上游 1.0.1.1，更新区域数据、地图效果解析和 opcode；保留中文与国服配置兼容、探索会话恢复和副本导览；修复高级移动设置关闭时坐骑控制被错误禁用的问题。",
+    "Changelog": "同步上游 1.0.1.3 与四份 opcode；增加保活包布局核对及原始坐标、朝向保护，收紧未知版本 opcode 处理；完善异常恢复，保留副本导览、坐骑修复和中文适配。",
     "Tags": [
         "gpose",
         "exploration",

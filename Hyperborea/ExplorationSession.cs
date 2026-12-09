@@ -2,6 +2,7 @@ using Dalamud.Game.ClientState.Keys;
 using ECommons.Configuration;
 using ECommons.GameHelpers;
 using FFXIVClientStructs.FFXIV.Client.LayoutEngine;
+using Hyperborea.Data;
 using Hyperborea.Gui;
 
 namespace Hyperborea;
@@ -20,6 +21,7 @@ public unsafe sealed class ExplorationSession
     private const int ArmingStableFramesRequired = 3;
     private const int LayoutStableFramesRequired = 20;
     private const long ZoneReadyTimeoutMs = 20_000;
+    private const long HeartbeatValidationTimeoutMs = 30_000;
     private const float CoordinateLimit = 100_000f;
 
     private bool disableAfterRevert;
@@ -30,12 +32,13 @@ public unsafe sealed class ExplorationSession
     private long stateStartedAt;
     private long nextRevertRetryAt;
     private PendingZoneAction pendingZoneAction;
+    private string stopReason;
 
     public ExplorationState State { get; private set; } = ExplorationState.Disabled;
     public string Status { get; private set; } = "未启用";
     public bool IsActive => State != ExplorationState.Disabled;
     public bool IsTrustedZoneLoad => trustedZoneLoad;
-    public bool CanNavigate => State == ExplorationState.Exploring && P.Memory.AreSafetyHooksEnabled;
+    public bool CanNavigate => State == ExplorationState.Exploring && P.Memory.AreSafetyHooksEnabled && P.Memory.IsHeartbeatReady;
     public bool HasRecoveryNotice => C.RecoveryRequired;
 
     public bool TryArm(out string error)
@@ -72,24 +75,35 @@ public unsafe sealed class ExplorationSession
         var position = Player.Object.Position;
         if (!ValidatePosition(position, out error))
             return false;
+        var rotation = Player.Object.Rotation;
+        if (!float.IsFinite(rotation))
+        {
+            error = "原始朝向无效，无法建立保活包安全基线。";
+            return false;
+        }
 
-        UI.SavedPos = position;
-        UI.SavedZoneState = new SavedZoneState(layout->TerritoryTypeId, position);
+        UI.SavedPos = new(position, rotation);
+        UI.SavedZoneState = new SavedZoneState(layout->TerritoryTypeId, position, rotation);
         C.RecoveryRequired = true;
         C.RecoveryTerritory = layout->TerritoryTypeId;
         C.RecoveryPosition = position.ToPoint3();
+        C.RecoveryRotation = rotation;
+        C.RecoveryGameVersion = CSFramework.Instance()->GameVersionString;
+        C.RecoveryHeartbeatValidated = false;
         EzConfig.Save();
 
         State = ExplorationState.Arming;
         P.Enabled = true;
         revertAfterArming = false;
         preserveRecoveryOnArmingFailure = false;
+        stopReason = null;
         stableFrames = 0;
         stateStartedAt = Environment.TickCount64;
-        Status = "正在启用安全钩子…";
+        Status = "正在启用安全钩子并等待保活包布局校验…";
 
         try
         {
+            P.Memory.BeginHeartbeatValidation(UI.SavedPos.Value);
             P.Memory.EnableSafetyHooks();
         }
         catch (Exception e)
@@ -132,18 +146,27 @@ public unsafe sealed class ExplorationSession
             return false;
         }
 
-        UI.SavedPos = C.RecoveryPosition.ToVector3();
-        UI.SavedZoneState = new SavedZoneState(C.RecoveryTerritory, C.RecoveryPosition.ToVector3());
+        if (!RecoveryBaseline.TryRestore(C.RecoveryPosition.ToVector3(), C.RecoveryRotation, C.RecoveryHeartbeatValidated,
+                C.RecoveryGameVersion, CSFramework.Instance()->GameVersionString, out var baseline))
+        {
+            error = "旧版或不同游戏版本的恢复记录缺少已校验的朝向/包布局。若已回原区域可确认清除；否则请重新登录，不会猜测布局并放行数据包。";
+            return false;
+        }
+
+        UI.SavedPos = baseline;
+        UI.SavedZoneState = new SavedZoneState(C.RecoveryTerritory, baseline.Position, baseline.Rotation);
         State = ExplorationState.Arming;
         P.Enabled = true;
         stableFrames = 0;
         stateStartedAt = Environment.TickCount64;
         revertAfterArming = true;
         preserveRecoveryOnArmingFailure = true;
+        stopReason = null;
         Status = "正在为异常会话重新启用安全钩子…";
 
         try
         {
+            P.Memory.BeginHeartbeatValidation(UI.SavedPos.Value, previouslyValidated: true);
             P.Memory.EnableSafetyHooks();
         }
         catch (Exception e)
@@ -191,6 +214,14 @@ public unsafe sealed class ExplorationSession
                 Status = "安全钩子已恢复，正在强制还原。";
                 BeginRevert(true);
             }
+        }
+
+        if (P.Memory.HeartbeatValidationError.Length > 0 && (State is ExplorationState.Arming or ExplorationState.Exploring))
+        {
+            var reason = P.Memory.HeartbeatValidationError;
+            stopReason = reason;
+            BeginRevert(true);
+            Status = $"保活包校验失败，正在还原并停用：{reason}";
         }
 
         switch (State)
@@ -369,17 +400,35 @@ public unsafe sealed class ExplorationSession
             return;
         }
 
-        C.RecoveryRequired = false;
-        C.RecoveryTerritory = 0;
-        C.RecoveryPosition = new();
+        ClearRecoveryRecord();
         EzConfig.Save();
         Status = "恢复标记已清除。";
     }
 
     private void TickArming()
     {
+        SuppressMovementInput();
+        if (UI.SavedZoneState is { } saved)
+            TrySetPositionInternal(saved.Position, false);
+        if (!P.Memory.IsHeartbeatReady)
+        {
+            stableFrames = 0;
+            if (Environment.TickCount64 - stateStartedAt > HeartbeatValidationTimeoutMs)
+            {
+                stopReason = "保活包布局校验超时；未允许加载探索地图。";
+                BeginRevert(true);
+                Status = "等待保活包布局校验超时，正在还原并停用；未允许加载探索地图。";
+            }
+            return;
+        }
         if (++stableFrames < ArmingStableFramesRequired)
             return;
+
+        if (!C.RecoveryHeartbeatValidated)
+        {
+            C.RecoveryHeartbeatValidated = true;
+            EzConfig.Save();
+        }
 
         if (revertAfterArming)
         {
@@ -449,8 +498,10 @@ public unsafe sealed class ExplorationSession
 
         TrySetPositionInternal(saved.Position, true);
         var positionStable = Player.Available && Vector3.DistanceSquared(Player.Object.Position, saved.Position) < 0.25f;
+        var rotationStable = Player.Available
+            && MathF.Abs(MathF.IEEERemainder(Player.Object.Rotation - saved.Rotation, MathF.Tau)) < 0.01f;
         var transitioning = Svc.Condition[ConditionFlag.BetweenAreas] || Svc.Condition[ConditionFlag.BetweenAreas51];
-        stableFrames = positionStable && !transitioning ? stableFrames + 1 : 0;
+        stableFrames = positionStable && rotationStable && !transitioning ? stableFrames + 1 : 0;
 
         if (stableFrames < LayoutStableFramesRequired)
         {
@@ -489,11 +540,10 @@ public unsafe sealed class ExplorationSession
         disableAfterRevert = false;
         UI.SavedPos = null;
         UI.SavedZoneState = null;
-        C.RecoveryRequired = false;
-        C.RecoveryTerritory = 0;
-        C.RecoveryPosition = new();
+        ClearRecoveryRecord();
         EzConfig.Save();
-        Status = "已安全停用。";
+        Status = stopReason == null ? "已安全停用。" : $"已还原并停用：{stopReason}";
+        stopReason = null;
     }
 
     private void TickPendingZoneAction()
@@ -577,6 +627,8 @@ public unsafe sealed class ExplorationSession
         }
 
         Player.GameObject->SetPosition(position.X, position.Y, position.Z);
+        if (UI.SavedZoneState is { } saved && float.IsFinite(saved.Rotation))
+            Player.GameObject->SetRotation(saved.Rotation);
         return true;
     }
 
@@ -611,13 +663,21 @@ public unsafe sealed class ExplorationSession
         UI.SavedZoneState = null;
         if (!preserveRecoveryOnArmingFailure)
         {
-            C.RecoveryRequired = false;
-            C.RecoveryTerritory = 0;
-            C.RecoveryPosition = new();
+            ClearRecoveryRecord();
         }
         preserveRecoveryOnArmingFailure = false;
         EzConfig.Save();
         Status = "安全会话启动失败。";
+    }
+
+    private static void ClearRecoveryRecord()
+    {
+        C.RecoveryRequired = false;
+        C.RecoveryTerritory = 0;
+        C.RecoveryPosition = new();
+        C.RecoveryRotation = null;
+        C.RecoveryGameVersion = "";
+        C.RecoveryHeartbeatValidated = false;
     }
 
     private static void SuppressMovementInput()

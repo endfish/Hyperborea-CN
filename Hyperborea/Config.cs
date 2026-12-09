@@ -17,4 +17,7 @@ public class Config : IEzConfig
     public bool RecoveryRequired = false;
     public uint RecoveryTerritory = 0;
     public Point3 RecoveryPosition = new();
+    public float? RecoveryRotation = null;
+    public string RecoveryGameVersion = "";
+    public bool RecoveryHeartbeatValidated = false;
 }

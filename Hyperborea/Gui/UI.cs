@@ -14,7 +14,7 @@ namespace Hyperborea.Gui;
 public unsafe static class UI
 {
     public static SavedZoneState SavedZoneState = null;
-    public static Vector3? SavedPos = null;
+    public static PositionAndRotation? SavedPos = null;
     public static string MountFilter = "";
     static int a2 = 0;
     static int a3 = 0;
@@ -34,7 +34,7 @@ public unsafe static class UI
         }*/
         if(!P.AllowedOperation)
         {
-            ImGuiEx.TextWrapped(EColor.RedBright, "当前版本还没有可用的 opcode，请稍后再试。");
+            ImGuiEx.TextWrapped(EColor.RedBright, "当前游戏版本没有匹配的 opcode。不会自动套用其他版本；请更新或核实后手动输入。");
             if(ImGuiEx.Button("尝试更新 opcode", EzThrottler.Check("Opcode")))
             {
                 EzThrottler.Throttle("Opcode", 60000, true);
@@ -51,12 +51,12 @@ public unsafe static class UI
                 P.DebugWindow.IsOpen = true;
             }
             ImGuiEx.Tooltip("按住 CTRL 再点击。如果填错，可能会给账号带来较高风险。");
-            if (ImGui.Button("套用已知国服 ZoneDown"))
+            if (ImGuiEx.Button("手动套用国服参考值（未验证）", ImGuiEx.Ctrl))
             {
                 C.OpcodesZoneDown = [.. OpcodeUpdater.KnownCnZoneDownFallback];
                 OpcodeUpdater.Save(false);
             }
-            ImGuiEx.Tooltip($"当前内置值：{Strings.OpcodeValues(OpcodeUpdater.KnownCnZoneDownFallback)}");
+            ImGuiEx.Tooltip($"按住 CTRL 才能应用。历史参考值：{Strings.OpcodeValues(OpcodeUpdater.KnownCnZoneDownFallback)}；不代表适配当前版本，填错可能带来账号风险。");
             return;
         }
         var sessionTransitioning = P.Session.State is ExplorationState.Arming or ExplorationState.Reverting or ExplorationState.Faulted;
@@ -94,6 +94,8 @@ public unsafe static class UI
             : P.Session.State is ExplorationState.Arming or ExplorationState.Reverting ? EColor.YellowBright
             : EColor.GreenBright;
         ImGuiEx.TextWrapped(stateColor, $"安全状态：{P.Session.Status}");
+        if (P.Session.State == ExplorationState.Arming && ImGui.Button("取消启用并还原"))
+            P.Session.RequestRevert(true);
         if (P.Session.HasRecoveryNotice && !P.Session.IsActive)
         {
             ImGuiEx.TextWrapped(EColor.YellowBright, $"检测到上次探索会话没有完成安全停用。记录的原区域：{C.RecoveryTerritory}。如果客户端画面仍是探索地图，请先执行恢复；只有已经回到记录区域时才能清除标记。");
@@ -106,6 +108,10 @@ public unsafe static class UI
             if (ImGui.Button("确认当前状态并清除恢复标记"))
                 P.Session.ClearRecoveryNotice();
         }
+        if (P.Enabled && !P.Memory.IsHeartbeatReady)
+            ImGuiEx.TextWrapped(EColor.YellowBright, P.Memory.HeartbeatValidationError.Length > 0
+                ? P.Memory.HeartbeatValidationError
+                : "正在等待保活包布局校验；通过前禁止加载地图，请保持静止。");
         ImGuiEx.Text("数据包过滤：");
         ImGui.SameLine();
         if (P.Memory.AreSafetyHooksEnabled)
@@ -170,7 +176,10 @@ public unsafe static class UI
                     new TerritorySelector((uint)a2, (sel, x) =>
                     {
                         a2 = (int)x;
-                    });
+                    })
+                    {
+                        HiddenTerritories = TerritoryType.Values.Where(x => x.Bg.ToString().IsNullOrEmpty()).Select(x => x.RowId).ToArray()
+                    };
                 }
                 ImGui.SameLine();
                 if (ImGuiComponents.IconButtonWithText((FontAwesomeIcon)0xf303, Strings.ZoneEditor))
