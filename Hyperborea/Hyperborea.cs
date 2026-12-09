@@ -99,7 +99,7 @@ public unsafe class Hyperborea : IDalamudPlugin
     bool IsLButtonPressed = false;
     private void Tick()
     {
-        if(Enabled)
+        if(Enabled && Memory.IsHeartbeatReady)
         {
             if (C.FastTeleport)
             {

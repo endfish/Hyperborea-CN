@@ -344,7 +344,7 @@ public unsafe static class Utils
     {
         var hooks = (P.Memory.PacketDispatcher_OnReceivePacketHook.IsEnabled && P.Memory.PacketDispatcher_OnSendPacketHook.IsEnabled);
         var inn = Utils.IsInInn() || C.DisableInnCheck;
-        return hooks && inn;
+        return hooks && inn && P.Memory.IsHeartbeatReady;
     }
 
     public static void Revert()
@@ -352,7 +352,8 @@ public unsafe static class Utils
         if (Svc.Condition[ConditionFlag.Mounted]) Player.Character->Mount.CreateAndSetupMount(0, 0, 0, 0, 0, 0, 0);
         if (UI.SavedPos != null)
         {
-            Player.GameObject->SetPosition(UI.SavedPos.Value.X, UI.SavedPos.Value.Y, UI.SavedPos.Value.Z);
+            Player.GameObject->SetPosition(UI.SavedPos.Value.Position.X, UI.SavedPos.Value.Position.Y, UI.SavedPos.Value.Position.Z);
+            Player.GameObject->SetRotation(UI.SavedPos.Value.Rotation);
         }
         if (UI.SavedZoneState != null)
         {

@@ -1,0 +1,6 @@
+<Project>
+  <!-- Both Lumina and newer client structs expose ExcelPage. -->
+  <ItemGroup Condition="'$(MSBuildProjectName)' == 'ECommons'">
+    <Using Include="Lumina.Excel.ExcelPage" Alias="ExcelPage" />
+  </ItemGroup>
+</Project>
