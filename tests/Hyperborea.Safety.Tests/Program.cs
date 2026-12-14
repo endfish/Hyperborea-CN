@@ -18,7 +18,7 @@ byte[] Packet(Vector3? position = null, float? rotation = null)
 {
     var data = Enumerable.Range(0, HeartbeatPacketGuard.PacketSize).Select(x => (byte)(x + 1)).ToArray();
     BinaryPrimitives.WriteUInt32LittleEndian(data, heartbeat);
-    BinaryPrimitives.WriteUInt64LittleEndian(data.AsSpan(8), (ulong)data.Length);
+    BinaryPrimitives.WriteUInt64LittleEndian(data.AsSpan(8), HeartbeatPacketGuard.SerializedPacketSize);
     var p = position ?? baseline.Position;
     BinaryPrimitives.WriteSingleLittleEndian(data.AsSpan(0x2C), p.X);
     BinaryPrimitives.WriteSingleLittleEndian(data.AsSpan(0x30), p.Y);
@@ -36,6 +36,20 @@ void RejectWithoutMutation(byte[] packet, string name, PositionAndRotation? orig
     Check(!guard.TryRewrite(Packet()), name + " remains latched until a new session");
 }
 
+// Synthetic fixture using the native sender's layout, not captured player data.
+var nativeFixture = Convert.FromHexString(
+    "86000000010203043000000000000000" +
+    "A0A1A2A3A4A5A6A7A8A9AAABACADAEAF" +
+    "40302010110000000000000000004841" +
+    "0000504000006CC10000A03FAABBCCDD");
+Check(nativeFixture.Length == 64 && BinaryPrimitives.ReadUInt64LittleEndian(nativeFixture.AsSpan(8)) == 48,
+      "Native heartbeat descriptor is 64 bytes but declares a 48-byte serialized IPC");
+var fixtureGuard = new HeartbeatPacketGuard(134, baseline);
+Check(fixtureGuard.TryRewrite(nativeFixture) && fixtureGuard.IsReady,
+      "Regression: a valid declared size of 48 must not trigger automatic shutdown");
+Check(HeartbeatPacketGuard.NativePayloadOffset + (HeartbeatPacketGuard.SerializedPacketSize - HeartbeatPacketGuard.IpcHeaderSize)
+      == HeartbeatPacketGuard.PacketSize, "Sender copy length covers the complete native payload without overrunning the buffer");
+
 var valid = new HeartbeatPacketGuard(heartbeat, baseline);
 Check(!valid.IsReady, "Navigation starts blocked before a matching native heartbeat");
 Check(valid.TryRewrite(Packet()) && valid.IsReady, "Matching initial heartbeat validates the supported layout");
@@ -50,9 +64,9 @@ Check(BinaryPrimitives.ReadSingleLittleEndian(moved.AsSpan(0x2C)) == baseline.Po
 Check(Enumerable.Range(0, moved.Length).All(i => i is >= 0x2C and < 0x3C || moved[i] == originalMoved[i]),
       "All bytes outside position and rotation, including timing and latency, are preserved");
 
-foreach (var length in new[] { 0, 2, 8, 16, 32, 63, 65 })
+foreach (var length in new[] { 0, 2, 8, 16, 32, 48, 63, 65 })
     RejectWithoutMutation(new byte[length], $"Unsupported actual size {length} is rejected before payload access");
-foreach (var size in new ulong[] { 0, 32, 63, 65, ulong.MaxValue })
+foreach (var size in new ulong[] { 0, 32, 47, 49, 63, 64, 65, ulong.MaxValue })
 {
     var bad = Packet();
     BinaryPrimitives.WriteUInt64LittleEndian(bad.AsSpan(8), size);

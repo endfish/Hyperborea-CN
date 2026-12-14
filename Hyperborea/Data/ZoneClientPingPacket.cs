@@ -10,7 +10,8 @@ namespace Hyperborea.Data;
 public unsafe struct ZoneClientPingPacket
 {
     [FieldOffset(0x00)] public uint Opcode;
-    [FieldOffset(0x08)] public ulong TotalSize;
+    // Serialized IPC size, excluding the native descriptor's extra 16 bytes.
+    [FieldOffset(0x08)] public ulong SerializedSize;
     [FieldOffset(0x20)] public uint LocalTimeMs;
     [FieldOffset(0x24)] public uint LatencyMs;
     [FieldOffset(0x28)] public uint Unknown;
