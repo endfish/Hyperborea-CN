@@ -16,6 +16,7 @@ using System.Threading;
 using TerraFX.Interop.Windows;
 using static FFXIVClientStructs.FFXIV.Client.Network.PacketDispatcher.Delegates;
 using UI = Hyperborea.Gui.UI;
+using GameControl = FFXIVClientStructs.FFXIV.Client.Game.Control.Control;
 
 namespace Hyperborea;
 public unsafe class Memory
@@ -46,9 +47,8 @@ public unsafe class Memory
     [EzHook("48 89 5C 24 ?? 48 89 6C 24 ?? 48 89 74 24 ?? 57 48 83 EC 70 48 8D B1", false)]
     internal EzHook<FinalizeInstanceContent> FinalizeInstanceContentHook;
 
-    internal delegate nint IsFlightProhibited();
     [EzHook("40 53 48 83 EC 20 48 8B 1D ?? ?? ?? ?? 48 85 DB 0F 84 ?? ?? ?? ?? 80 3D", false)]
-    internal EzHook<IsFlightProhibited> IsFlightProhibitedHook;
+    internal EzHook<GameControl.Delegates.GetFlightAllowedStatus> IsFlightProhibitedHook;
 
     internal byte* ActiveScene;
 
@@ -100,11 +100,11 @@ public unsafe class Memory
         ActiveScene = (byte*)(((nint)EnvManager.Instance()) + 36);
     }
 
-    internal nint IsFlightProhibitedDetour()
+    internal GameControl.FlightAllowedStatus IsFlightProhibitedDetour()
     {
         try
         {
-            if (P.Enabled && C.ForcedFlight) return 0;
+            if (P.Enabled && C.ForcedFlight) return GameControl.FlightAllowedStatus.CanFly;
         }
         catch(Exception e)
         {
