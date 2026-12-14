@@ -12,6 +12,12 @@ namespace Hyperborea.Data;
 public sealed class HeartbeatPacketGuard(ushort opcode, PositionAndRotation baseline, bool requireBaselineMatch = true)
 {
     public const int PacketSize = 0x40;
+    public const int NativePayloadOffset = 0x20;
+    public const int IpcHeaderSize = 0x10;
+    // The sender copies (serialized size - IPC header size) bytes from
+    // native +0x20. Its 64-byte native descriptor therefore declares a
+    // 48-byte serialized IPC, not a 64-byte serialized IPC.
+    public const int SerializedPacketSize = IpcHeaderSize + PacketSize - NativePayloadOffset;
     public const int SizeOffset = 0x08;
     public const int PositionOffset = 0x2C;
     public const int RotationOffset = 0x38;
@@ -42,8 +48,8 @@ public sealed class HeartbeatPacketGuard(ushort opcode, PositionAndRotation base
             if (!IsValidBaseline(baseline))
                 return Reject("原始坐标或朝向无效。");
             if (packet.Length != PacketSize
-                || BinaryPrimitives.ReadUInt64LittleEndian(packet[SizeOffset..]) != PacketSize)
-                return Reject("保活包长度与支持的布局不一致；未放行该数据包。");
+                || BinaryPrimitives.ReadUInt64LittleEndian(packet[SizeOffset..]) != SerializedPacketSize)
+                return Reject("保活包的内存大小或 IPC 长度与支持的布局不一致；未放行该数据包。");
             if (BinaryPrimitives.ReadUInt32LittleEndian(packet) != Opcode)
                 return Reject("保活包标识与本次会话不一致。");
 

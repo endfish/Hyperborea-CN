@@ -81,9 +81,9 @@ public unsafe class Memory
     {
         // Read only the sender's fixed header before trusting any payload offsets.
         var size = (ulong)Marshal.ReadInt64(address, HeartbeatPacketGuard.SizeOffset);
-        var accepted = size == HeartbeatPacketGuard.PacketSize
+        var accepted = size == HeartbeatPacketGuard.SerializedPacketSize
             ? guard.TryRewrite(new Span<byte>((void*)address, HeartbeatPacketGuard.PacketSize))
-            : guard.Reject($"保活包长度为 {size}，与支持的布局不一致。");
+            : guard.Reject($"保活包 IPC 长度字段为 {size}（预期 {HeartbeatPacketGuard.SerializedPacketSize}），无法确认布局。");
         if (!accepted && Interlocked.Exchange(ref heartbeatFailureReported, 1) == 0)
             PluginLog.Warning($"[HyperSafety] {guard.FailureReason}");
         return accepted;
