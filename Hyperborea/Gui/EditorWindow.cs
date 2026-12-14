@@ -7,6 +7,7 @@ using ECommons.ImGuiMethods.TerritorySelection;
 using ECommons.SimpleGui;
 using FFXIVClientStructs.FFXIV.Client.Graphics.Environment;
 using Lumina.Excel.Sheets;
+using Hyperborea.Data;
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -72,7 +73,7 @@ public unsafe class EditorWindow : Window
         }
         if (ImGuiComponents.IconButtonWithText((FontAwesomeIcon)0xf002, Strings.Browse))
         {
-            new TerritorySelector(SelectedTerritory, (_, x) =>
+            TerritoryBrowser.Open(SelectedTerritory, (_, x) =>
             {
                 SelectedTerritory = x;
             });
@@ -82,6 +83,8 @@ public unsafe class EditorWindow : Window
         {
             SelectedTerritory = 0;
         }
+        if (TerritoryCompatibility.GetWarning(TerrID) is { } territoryWarning)
+            ImGuiEx.TextWrapped(EColor.RedBright, territoryWarning.Description);
 
         var bg = ExcelTerritoryHelper.GetBG(TerrID);
         if (bg.IsNullOrEmpty())

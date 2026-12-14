@@ -8,6 +8,7 @@ using Hyperborea.Services;
 using ECommons.ChatMethods;
 using ECommons.Throttlers;
 using Hyperborea.Services.OpcodeUpdaterService;
+using Hyperborea.Data;
 
 namespace Hyperborea.Gui;
 
@@ -24,6 +25,8 @@ public unsafe static class UI
     static Point3 Position = new(0,0,0);
     static bool SpawnOverride;
     static int CFCOverride = 0;
+    private static ZoneLoadRequest pendingRiskLoad;
+    private static bool riskAcknowledged;
 
     public static void DrawNeo()
     {
@@ -173,13 +176,10 @@ public unsafe static class UI
                 ImGui.SetCursorPosX(ImGuiEx.GetWindowContentRegionWidth() - ImGuiHelpers.GetButtonSize(Strings.Browse).X - ImGuiHelpers.GetButtonSize(Strings.ZoneEditor).X - 50f);
                 if (ImGuiComponents.IconButtonWithText((FontAwesomeIcon)0xf002, Strings.Browse))
                 {
-                    new TerritorySelector((uint)a2, (sel, x) =>
+                    TerritoryBrowser.Open((uint)a2, (sel, x) =>
                     {
                         a2 = (int)x;
-                    })
-                    {
-                        HiddenTerritories = TerritoryType.Values.Where(x => x.Bg.ToString().IsNullOrEmpty()).Select(x => x.RowId).ToArray()
-                    };
+                    });
                 }
                 ImGui.SameLine();
                 if (ImGuiComponents.IconButtonWithText((FontAwesomeIcon)0xf303, Strings.ZoneEditor))
@@ -197,7 +197,15 @@ public unsafe static class UI
                 if (dis) ImGui.EndDisabled();
                 if (ExcelTerritoryHelper.NameExists((uint)a2))
                 {
-                    ImGuiEx.Text(ExcelTerritoryHelper.GetName((uint)a2));
+                    var row = Svc.Data.GetExcelSheet<TerritoryType>().GetRowOrDefault((uint)a2);
+                    if (row is { } selected)
+                        ImGuiEx.TextWrapped(TerritoryBrowser.GetLabel(selected, ExcelTerritoryHelper.GetName((uint)a2)));
+                }
+                if (TerritoryCompatibility.GetWarning((uint)a2) is { } warning)
+                {
+                    ImGuiEx.TextWrapped(EColor.RedBright, warning.Description);
+                    if (warning.AlternativeTerritory is { } alternative && ImGui.Button($"改选普通区域（ID {alternative}，不会立即加载）"))
+                        a2 = (int)alternative;
                 }
                 ImGuiEx.Text("附加数据：");
                 ImGui.SetNextItemWidth(150);
@@ -284,13 +292,17 @@ public unsafe static class UI
                     {
                         Utils.TryGetZoneInfo(Utils.GetLayout((uint)a2), out var info2);
                         var destination = SpawnOverride ? Position : info2?.Spawn;
-                        if (destination != null && !P.Session.ValidatePosition(destination.ToVector3(), out var error))
+                        var request = new ZoneLoadRequest((uint)a2, a3, a4, a5, a6, CFCOverride,
+                            destination == null ? null : new Point3(destination.X, destination.Y, destination.Z));
+                        if (TerritoryCompatibility.GetWarning(request.Territory) != null)
                         {
-                            P.Session.Report($"拒绝加载区域：{error}");
+                            pendingRiskLoad = request;
+                            riskAcknowledged = false;
+                            ImGui.OpenPopup("已知区域崩溃警告");
                         }
                         else
                         {
-                            Utils.LoadZone((uint)a2, false, true, a3, a4, a5, a6, CFCOverride, destination);
+                            ExecuteZoneLoad(request, false);
                         }
                     }
                     if (disabled) ImGui.EndDisabled();
@@ -310,9 +322,77 @@ public unsafe static class UI
             {
                 ImGuiEx.Text(e.ToString());
             }
+            DrawRiskConfirmation();
             ImGuiGroup.EndGroupBox();
         }
     }
+
+    private static void ExecuteZoneLoad(ZoneLoadRequest request, bool acknowledged)
+    {
+        if (!Utils.CanUse())
+        {
+            P.Session.Report("当前安全会话不允许加载区域，请重新确认状态。");
+            return;
+        }
+        if (!TerritoryCompatibility.CanProceedAfterWarning(request.Territory, acknowledged))
+        {
+            P.Session.Report("此区域有已知崩溃报告，必须先确认风险。");
+            return;
+        }
+        if (request.Destination != null && !P.Session.ValidatePosition(request.Destination.ToVector3(), out var error))
+        {
+            P.Session.Report($"拒绝加载区域：{error}");
+            return;
+        }
+        Utils.LoadZone(request.Territory, false, true, request.Story, request.A4, request.A5,
+            request.A6, request.CfcOverride, request.Destination);
+    }
+
+    private static void DrawRiskConfirmation()
+    {
+        if (pendingRiskLoad is not { } request) return;
+        var open = true;
+        ImGui.SetNextWindowSizeConstraints(new Vector2(420, 0) * ImGuiHelpers.GlobalScale,
+            new Vector2(640 * ImGuiHelpers.GlobalScale, float.MaxValue));
+        if (ImGui.BeginPopupModal("已知区域崩溃警告", ref open, ImGuiWindowFlags.AlwaysAutoResize))
+        {
+            var warning = TerritoryCompatibility.GetWarning(request.Territory);
+            ImGuiEx.TextWrapped(EColor.RedBright, $"领地 ID {request.Territory} 存在加载崩溃记录。");
+            ImGuiEx.TextWrapped(warning?.Description ?? "此场景的兼容性尚未验证。");
+            if (warning != null) ImGuiEx.TextCopy(warning.SourceUrl);
+            ImGuiEx.TextWrapped("该问题尚未修复。继续加载可能导致游戏立即退出，并留下异常会话恢复标记。");
+            ImGui.Checkbox("我已了解并接受本次加载的崩溃风险", ref riskAcknowledged);
+
+            var canProceed = riskAcknowledged && Utils.CanUse();
+            if (!canProceed) ImGui.BeginDisabled();
+            if (ImGui.Button("仍要尝试加载"))
+            {
+                pendingRiskLoad = null;
+                ImGui.CloseCurrentPopup();
+                ExecuteZoneLoad(request, true);
+            }
+            if (!canProceed) ImGui.EndDisabled();
+            ImGui.SameLine();
+            if (ImGui.Button("取消"))
+            {
+                pendingRiskLoad = null;
+                ImGui.CloseCurrentPopup();
+            }
+            ImGui.SetItemDefaultFocus();
+            if (warning?.AlternativeTerritory is { } alternative
+                && ImGui.Button($"只改选普通区域 ID {alternative}，暂不加载"))
+            {
+                a2 = (int)alternative;
+                pendingRiskLoad = null;
+                ImGui.CloseCurrentPopup();
+            }
+            ImGui.EndPopup();
+        }
+        if (!open) pendingRiskLoad = null;
+    }
+
+    private sealed record ZoneLoadRequest(uint Territory, int Story, int A4, int A5, int A6, int CfcOverride, Point3 Destination);
+
     internal static void CoordBlock(string t, ref float p)
     {
         ImGuiEx.TextV(t);

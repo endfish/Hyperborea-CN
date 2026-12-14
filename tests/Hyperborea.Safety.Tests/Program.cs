@@ -145,4 +145,35 @@ Check(!RecoveryBaseline.TryRestore(baseline.Position, baseline.Rotation, true, "
       "Missing game version cannot authenticate a recovery baseline");
 Check(!RecoveryBaseline.TryRestore(baseline.Position, float.NaN, true, "same", "same", out _),
       "Invalid saved rotation cannot be used for recovery");
+Check(TerritoryCompatibility.GetCategoryLabel(0, false, false) == "普通区域·城市", "Ordinary city territory 820 is labeled as a normal area");
+Check(TerritoryCompatibility.GetCategoryLabel(9, true, true) == "任务场景·单人战斗", "Quest battle territory 863 is not labeled as the ordinary city");
+Check(TerritoryCompatibility.GetCategoryLabel(29, false, true).StartsWith("任务场景"), "Second quest battle type is recognized");
+foreach (var use in new uint[] { 7, 12, 15, 54 })
+    Check(TerritoryCompatibility.GetCategoryLabel(use, false, false).StartsWith("任务"), $"Quest/cutscene area type {use} is distinguished");
+Check(TerritoryCompatibility.GetCategoryLabel(0, true, true).StartsWith("任务"), "An explicit quest battle reference takes precedence over generic intended use");
+Check(TerritoryCompatibility.GetCategoryLabel(3, false, true) == "副本区域", "Normal dungeon is not confused with a single-player quest");
+Check(TerritoryCompatibility.GetCategoryLabel(999, false, false) == "特殊区域", "Unknown intended use is not represented as a verified normal area");
+var cityLabel = TerritoryCompatibility.FormatLabel("游末邦", 820, 0, false, false);
+var questLabel = TerritoryCompatibility.FormatLabel("游末邦", 863, 9, true, true);
+Check(cityLabel != questLabel && cityLabel.Contains("ID 820") && questLabel.Contains("ID 863") && questLabel.Contains("已复现崩溃"),
+      "Same-name map variants display distinct type, ID, and crash warning");
+Check(TerritoryCompatibility.GetWarning(863) is { ReproducedLocally: true, AlternativeTerritory: 820 }, "Confirmed quest crash offers an explicit normal-map alternative");
+Check(TerritoryCompatibility.GetWarning(820) == null, "A crash in territory 863 does not blacklist ordinary territory 820");
+foreach (var id in new uint[] { 659, 456, 459 })
+{
+    Check(TerritoryCompatibility.GetWarning(id) is { ReproducedLocally: false }, $"Historical crash {id} is not claimed as locally reproduced");
+    Check(!TerritoryCompatibility.CanProceedAfterWarning(id, false), $"Historical crash {id} also requires explicit confirmation");
+}
+Check(!TerritoryCompatibility.CanProceedAfterWarning(863, false), "Known crashing quest cannot load through an unacknowledged request");
+Check(TerritoryCompatibility.CanProceedAfterWarning(863, true), "Warning does not silently remove the maintainer's explicit choice");
+Check(!TerritoryCompatibility.CanProceedAfterWarning(659, false), "Acknowledging one request does not globally suppress other crash warnings");
+Check(TerritoryCompatibility.CanProceedAfterWarning(820, false), "Ordinary city selection does not need an unrelated crash override");
+if (args.Length > 1)
+{
+    var contract = AssemblyContract.ReadFlightHook(args[1]);
+    Check(contract.HookDelegate == "FFXIVClientStructs.FFXIV.Client.Game.Control.Control+Delegates+GetFlightAllowedStatus",
+          "Built plugin uses the client-generated flight delegate");
+    Check(contract.ReturnType == "FFXIVClientStructs.FFXIV.Client.Game.Control.Control+FlightAllowedStatus" && contract.ParameterCount == 0,
+          "Built flight detour exactly matches the enum return and zero-argument contract");
+}
 Console.WriteLine($"All {passed} safety checks passed.");

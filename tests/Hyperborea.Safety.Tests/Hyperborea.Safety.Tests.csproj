@@ -9,6 +9,7 @@
     <Compile Include="../../Hyperborea/Data/HeartbeatPacketGuard.cs" Link="HeartbeatPacketGuard.cs" />
     <Compile Include="../../Hyperborea/Data/PacketOpcodePolicy.cs" Link="PacketOpcodePolicy.cs" />
     <Compile Include="../../Hyperborea/Data/RecoveryBaseline.cs" Link="RecoveryBaseline.cs" />
+    <Compile Include="../../Hyperborea/Data/TerritoryCompatibility.cs" Link="TerritoryCompatibility.cs" />
     <Compile Include="../../Hyperborea/Config.cs" Link="Config.cs" />
     <Compile Include="../../Hyperborea/Point3.cs" Link="Point3.cs" />
     <Compile Include="../../Hyperborea/Gui/PositionAndRotation.cs" Link="PositionAndRotation.cs" />
